@@ -1,4 +1,5 @@
-# Build and flash sketches for the STM32F411CE "Black Pill" via ST-Link.
+# Build and flash sketches for the STM32F411CE "Black Pill" via ST-Link or the
+# built-in USB DFU bootloader.
 #
 # Each sketch is a directory holding a like-named .ino, per Arduino convention:
 #
@@ -9,19 +10,35 @@
 # New directories are picked up automatically, at the repo root or inside a
 # group directory in SKETCH_GROUPS -- a new group is the only edit needed.
 #
-#     make                  build every sketch
-#     make blink            build one
-#     make flash-blink      build, verify and flash one
-#     make flash            flash $(SKETCH) (default: $(SKETCH))
-#     make list             show discovered sketches
-#     make probe            identify the attached ST-Link and chip
-#     make clean            remove all build output
+#     make                        build every sketch
+#     make blink                  build one
+#     make flash-blink            build, verify and flash one (via ST-Link by default)
+#     make UPLOAD=dfu flash-blink build, verify and flash one via USB DFU (BOOT0 + NRST)
+#     make flash                  flash $(SKETCH) (default: $(SKETCH))
+#     make list                   show discovered sketches
+#     make probe                  identify the attached ST-Link (or DFU devices with UPLOAD=dfu)
+#     make clean                  remove all build output
+
+# Upload method for sketches:
+#   stlink - flash at 0x08000000 via ST-Link (default)
+#   dfu    - flash at 0x08000000 over USB via the built-in ST ROM DFU bootloader
+UPLOAD ?= stlink
 
 # usb=CDCgen routes the generic `Serial` over the USB-C port (/dev/ttyACM0)
 # instead of a U(S)ART.
 FQBN       := STMicroelectronics:stm32:GenF4:pnum=BLACKPILL_F411CE,usb=CDCgen
 BUILD_DIR  := build
-FLASH_ADDR := 0x8000000
+FLASH_ADDR := 0x08000000
+
+ifeq ($(UPLOAD),stlink)
+  flash_cmd = st-flash --reset write $(1) $(FLASH_ADDR)
+  probe_cmd = st-info --probe
+else ifeq ($(UPLOAD),dfu)
+  flash_cmd = dfu-util -d 0483:df11 -a 0 -s $(FLASH_ADDR):leave -D $(1)
+  probe_cmd = dfu-util -l
+else
+  $(error Unknown UPLOAD='$(UPLOAD)' (expected stlink or dfu))
+endif
 
 # Initial stack pointer expected in the vector table: top of the F411CE's
 # 128 KB SRAM. Guards against flashing an image built for another MCU.
@@ -70,7 +87,7 @@ check-$(1): $(BUILD_DIR)/$(1)/$(1).ino.bin
 	@./tools/check-sp.sh $$< $(EXPECTED_SP)
 
 flash-$(1): check-$(1)
-	st-flash --reset write $(BUILD_DIR)/$(1)/$(1).ino.bin $(FLASH_ADDR)
+	$(call flash_cmd,$(BUILD_DIR)/$(1)/$(1).ino.bin)
 endef
 
 $(foreach s,$(SKETCHES),$(eval $(call SKETCH_RULES,$(s))))
@@ -82,9 +99,10 @@ flash: flash-$(SKETCH)
 list:
 	@printf '%s\n' $(SKETCHES) | sed 's/^/  /'
 	@echo "default (SKETCH): $(SKETCH)"
+	@echo "upload (UPLOAD): $(UPLOAD)"
 
 probe:
-	st-info --probe
+	$(probe_cmd)
 
 clean:
 	rm -rf $(BUILD_DIR)
